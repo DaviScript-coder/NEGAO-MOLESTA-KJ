@@ -1,0 +1,73 @@
+name: PC Virtual AnyDesk
+
+on:
+  workflow_dispatch:
+    inputs:
+      senha:
+        description: "Senha (AnyDesk e do Windows - use 12+ caracteres)"
+        required: true
+        type: string
+      horas:
+        description: "Quantas horas ficar ligado (máx. 6)"
+        required: true
+        default: "2"
+        type: choice
+        options: ["1", "2", "3", "4", "5", "6"]
+
+jobs:
+  pc-virtual:
+    runs-on: windows-2022   # Windows Server 2022
+    timeout-minutes: 360
+
+    steps:
+      - name: Instalar o AnyDesk
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri "https://download.anydesk.com/AnyDesk.exe" -OutFile "$env:TEMP\AnyDesk.exe"
+          & "$env:TEMP\AnyDesk.exe" --install "C:\Program Files (x86)\AnyDesk" --start-with-win --silent
+          Start-Sleep -Seconds 10
+          # garante que o serviço está rodando
+          $svc = Get-Service -Name "AnyDesk" -ErrorAction SilentlyContinue
+          if ($svc -and $svc.Status -ne "Running") { Start-Service "AnyDesk" }
+          Start-Sleep -Seconds 10
+
+      - name: Definir a mesma senha no AnyDesk e no Windows
+        shell: powershell
+        env:
+          SENHA: ${{ inputs.senha }}
+        run: |
+          Write-Host "::add-mask::$env:SENHA"
+          $exe = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
+
+          # 1) Senha do AnyDesk (acesso não supervisionado)
+          $arq = Join-Path $env:TEMP "pw.txt"
+          [IO.File]::WriteAllText($arq, $env:SENHA)
+          cmd /c "type `"$arq`" | `"$exe`" --set-password"
+          Remove-Item $arq -Force
+          Write-Host "Senha do AnyDesk definida (código $LASTEXITCODE)."
+
+          # 2) Mesma senha para o usuário do Windows (runneradmin)
+          try {
+            net user runneradmin "$env:SENHA" | Out-Null
+            if ($LASTEXITCODE -eq 0) { Write-Host "Senha do Windows (usuário runneradmin) definida." }
+            else { Write-Host "AVISO: o Windows recusou a senha (muito fraca/curta). Use 12+ caracteres com letras, números e símbolo." }
+          } catch { Write-Host "AVISO: não foi possível definir a senha do Windows." }
+
+          # 3) Mostrar o ID (espera o AnyDesk responder)
+          $id = ""
+          for ($i = 0; $i -lt 12 -and -not $id; $i++) {
+            $id = (& $exe --get-id | Out-String).Trim()
+            if (-not $id) { Start-Sleep -Seconds 5 }
+          }
+          Write-Host "ID DO ANYDESK: $id"
+
+      - name: Manter o PC ligado pelo tempo escolhido
+        shell: powershell
+        env:
+          HORAS: ${{ inputs.horas }}
+        run: |
+          $fim = (Get-Date).AddHours([double]$env:HORAS)
+          Write-Host "PC ativo até $fim (horário do servidor)."
+          while ((Get-Date) -lt $fim) { Start-Sleep -Seconds 60 }
+          Write-Host "Tempo encerrado. Desligando."
